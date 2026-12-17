@@ -15,10 +15,9 @@
   .black { background: radial-gradient(circle at 35% 35%, #555, #000); }
   .white { background: radial-gradient(circle at 35% 35%, #fff, #bbb); }
   .last { outline: 3px solid #ffd54f; outline-offset: -3px; }
-  .stone.immune { position: relative; box-shadow: 0 0 0 3px #ffd54f, 0 0 10px 2px rgba(255,213,79,.85); }
-  .stone.immune::after { content: ""; position: absolute; left: 50%; top: 50%; width: 30%; height: 30%;
-    transform: translate(-50%, -50%); border-radius: 50%; background: #e94560;
-    box-shadow: 0 0 0 2px rgba(255,255,255,.75); }
+  .stone.immune { position: relative; box-shadow: 0 0 0 3px #e94560; }
+  .stone.immune::after { content: ""; position: absolute; left: 50%; top: 50%; width: 28%; height: 28%;
+    transform: translate(-50%, -50%); border-radius: 50%; background: #fff; }
   button.armed { background: #ffd54f; color: #222; }
   button, input, select { font-size: 16px; padding: 10px 14px; border-radius: 8px; border: none; margin: 4px; }
   button { background: #e94560; color: #fff; cursor: pointer; min-height: 48px; }
