@@ -15,9 +15,15 @@
   .black { background: radial-gradient(circle at 35% 35%, #555, #000); }
   .white { background: radial-gradient(circle at 35% 35%, #fff, #bbb); }
   .last { outline: 3px solid #ffd54f; outline-offset: -3px; }
-  button, input { font-size: 16px; padding: 10px 14px; border-radius: 8px; border: none; margin: 4px; }
+  .stone.immune { position: relative; box-shadow: 0 0 0 3px #ffd54f, 0 0 10px 2px rgba(255,213,79,.85); }
+  .stone.immune::after { content: ""; position: absolute; left: 50%; top: 50%; width: 30%; height: 30%;
+    transform: translate(-50%, -50%); border-radius: 50%; background: #e94560;
+    box-shadow: 0 0 0 2px rgba(255,255,255,.75); }
+  button.armed { background: #ffd54f; color: #222; }
+  button, input, select { font-size: 16px; padding: 10px 14px; border-radius: 8px; border: none; margin: 4px; }
   button { background: #e94560; color: #fff; cursor: pointer; min-height: 48px; }
   button.sub { background: #444; }
+  select { min-height: 48px; }
   input { width: 180px; text-align: center; text-transform: uppercase; }
   #status { min-height: 24px; font-size: 17px; margin: 8px 0; }
   #score { font-size: 18px; }
@@ -34,48 +40,85 @@
   <button id="joinBtn">参加する</button>
   <br>
   <button id="soloBtn" class="sub">1人で試す（両方操作）</button>
+  <br>
+  <select id="cpuLevel">
+    <option value="1">CPU 弱い</option>
+    <option value="3" selected>CPU 普通</option>
+    <option value="4">CPU 強い</option>
+  </select>
+  <select id="cpuSide">
+    <option value="1" selected>自分は黒（先手）</option>
+    <option value="2">自分は白（後手）</option>
+  </select>
+  <button id="cpuBtn">CPUと対戦</button>
+  <br>
+  <select id="ruleMode">
+    <option value="immune" selected>確定石あり（黒だけ4個）</option>
+    <option value="standard">通常ルール（確定石なし）</option>
+  </select>
 </div>
 <div id="status">ルームを作るか、IDを入れて参加してください</div>
 <div id="score"></div>
+<div class="row"><button id="immuneBtn" class="sub" style="display:none">確定石として置く</button></div>
 <div id="board"></div>
 <div class="row">
   <button id="resetBtn" class="sub" style="display:none">もう一局</button>
 </div>
-<small>盤面の端は反対側につながっています（斜めも）。返すには自分の石がもう1個必要です。</small>
+<small>盤面の端は反対側につながっています（斜めも）。返すには自分の石がもう1個必要です。確定石（赤い点）は二度と返りません。先手の黒だけ4個まで使えます。</small>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const N = 8;
 const DIRS = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
 let board, turn, myColor = 0, conn = null, peer = null, lastMove = -1, gameOver = false;
+let cpuColor = 0, cpuDepth = 3, gameId = 0;
+let ruleImmune = true, immuneSet = new Set(), immuneLeft = 0, immuneArmed = false;
 // board: 0 empty, 1 black, 2 white. turn: 1 or 2. myColor: 0 solo, 1 black(host), 2 white(guest)
 
 function idx(x, y) { return ((y + N) % N) * N + ((x + N) % N); }
 
-function flipsFor(b, x, y, color) {
-  if (b[idx(x, y)] !== 0) return [];
-  const opp = 3 - color;
-  let result = [];
+// 各マス・各方向のレイ（進む順のindex列）。一周して自分に戻る手前まで。
+const RAYS = [];
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+  const cellRays = [];
   for (const [dx, dy] of DIRS) {
-    let line = [];
-    let cx = x + dx, cy = y + dy;
-    // 最大で盤面一周分まで進む。置いた石自身に戻ったら挟めていないので無効。
-    for (let step = 0; step < N; step++) {
-      const i = idx(cx, cy);
-      if (cx % N === ((x % N) + N) % N && cy % N === ((y % N) + N) % N && step > 0) { line = null; break; }
-      if (b[i] === opp) { line.push(i); }
-      else if (b[i] === color) { break; }
-      else { line = null; break; }
-      cx += dx; cy += dy;
-      if (step === N - 1) line = null;
-    }
-    if (line && line.length > 0) {
-      // 反対端に自分の石があるか確認（lineの次が自分の石でなければ無効）
-      const endI = idx(x + dx * (line.length + 1), y + dy * (line.length + 1));
-      if (b[endI] === color) result = result.concat(line);
+    const ray = [];
+    for (let k = 1; k < N; k++) ray.push(idx(x + dx * k, y + dy * k));
+    cellRays.push(ray);
+  }
+  RAYS.push(cellRays);
+}
+
+function flipsFor(b, x, y, color) {
+  const i0 = idx(x, y);
+  if (b[i0] !== 0) return [];
+  const opp = 3 - color;
+  const result = [];
+  for (const ray of RAYS[i0]) {
+    let n = 0;
+    for (const i of ray) {
+      const v = b[i];
+      if (v === opp && !immuneSet.has(i)) n++;
+      else if (v === color) { for (let k = 0; k < n; k++) result.push(ray[k]); break; }
+      else break;
     }
   }
   return result;
+}
+
+function hasFlip(b, i0, color) {
+  if (b[i0] !== 0) return false;
+  const opp = 3 - color;
+  for (const ray of RAYS[i0]) {
+    let n = 0;
+    for (const i of ray) {
+      const v = b[i];
+      if (v === opp && !immuneSet.has(i)) n++;
+      else if (v === color) { if (n) return true; break; }
+      else break;
+    }
+  }
+  return false;
 }
 
 function legalMoves(b, color) {
@@ -83,6 +126,108 @@ function legalMoves(b, color) {
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++)
     if (flipsFor(b, x, y, color).length > 0) moves.push([x, y]);
   return moves;
+}
+
+
+// ---- CPU ----
+function evaluate(b, color) {
+  let immuneBonus = 0;
+  for (const i of immuneSet) immuneBonus += b[i] === 1 ? 10 : -10;
+  const opp = 3 - color;
+  let mine = 0, theirs = 0, myMobility = 0, oppMobility = 0, empty = 0;
+  for (let i = 0; i < N * N; i++) {
+    const v = b[i];
+    if (v === color) mine++;
+    else if (v === opp) theirs++;
+    else {
+      empty++;
+      if (hasFlip(b, i, color)) myMobility++;
+      if (hasFlip(b, i, opp)) oppMobility++;
+    }
+  }
+  const discWeight = empty > 20 ? 1 : (empty > 10 ? 3 : 10);
+  return (myMobility - oppMobility) * 12 + (mine - theirs) * discWeight + (color === 1 ? immuneBonus : -immuneBonus);
+}
+
+function movesWithFlips(b, color) {
+  const moves = [];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const flips = flipsFor(b, x, y, color);
+    if (flips.length) moves.push([x, y, flips]);
+  }
+  return moves;
+}
+
+function applyTo(b, x, y, color, flips) {
+  const nb = b.slice();
+  nb[idx(x, y)] = color;
+  for (const i of flips) nb[i] = color;
+  return nb;
+}
+
+// colorの手番として depth 手先まで読む。color視点の評価値を返す
+function search(b, color, depth, alpha, beta, tokens) {
+  const moves = movesWithFlips(b, color);
+  if (moves.length === 0) {
+    if (movesWithFlips(b, 3 - color).length === 0) {
+      const diff = b.filter(v => v === color).length - b.filter(v => v === 3 - color).length;
+      return diff * 1000;
+    }
+    return -search(b, 3 - color, depth, -beta, -alpha, tokens);
+  }
+  if (depth === 0) return evaluate(b, color);
+  moves.sort((a, c) => c[2].length - a[2].length);
+  let best = -Infinity;
+  for (const [x, y, flips] of moves) {
+    const nb = applyTo(b, x, y, color, flips);
+    const variants = (color === 1 && tokens > 0) ? [false, true] : [false];
+    for (const useImmune of variants) {
+      if (useImmune) immuneSet.add(idx(x, y));
+      const score = -search(nb, 3 - color, depth - 1, -beta, -alpha, tokens - (useImmune ? 1 : 0));
+      if (useImmune) immuneSet.delete(idx(x, y));
+      if (score > best) best = score;
+      if (best > alpha) alpha = best;
+      if (alpha >= beta) break;
+    }
+    if (alpha >= beta) break;
+  }
+  return best;
+}
+
+function cpuChooseMove() {
+  const moves = movesWithFlips(board, cpuColor);
+  if (!moves.length) return null;
+  if (cpuDepth === 1 && Math.random() < 0.5) {
+    const m = moves[Math.floor(Math.random() * moves.length)];
+    return [m[0], m[1]];
+  }
+  const empty = board.filter(v => v === 0).length;
+  const depth = empty <= 8 ? empty : cpuDepth;
+  let bestScore = -Infinity;
+  let candidates = [];
+  for (const [x, y, flips] of moves) {
+    const nb = applyTo(board, x, y, cpuColor, flips);
+    const variants = (cpuColor === 1 && immuneLeft > 0) ? [false, true] : [false];
+    for (const useImmune of variants) {
+      if (useImmune) immuneSet.add(idx(x, y));
+      const score = -search(nb, 3 - cpuColor, depth - 1, -Infinity, Infinity, immuneLeft - (useImmune ? 1 : 0));
+      if (useImmune) immuneSet.delete(idx(x, y));
+      if (score > bestScore) { bestScore = score; candidates = [[x, y, useImmune]]; }
+      else if (score === bestScore) candidates.push([x, y, useImmune]);
+    }
+  }
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+function maybeCpuMove() {
+  if (!cpuColor || gameOver || turn !== cpuColor) return;
+  const id = gameId;
+  setStatus('CPUの番…');
+  setTimeout(() => {
+    if (id !== gameId || gameOver || turn !== cpuColor) return;
+    const mv = cpuChooseMove();
+    if (mv) applyMove(mv[0], mv[1], mv[2]);
+  }, 450);
 }
 
 function initBoard() {
@@ -103,7 +248,7 @@ function render() {
     cell.className = 'cell' + (hints.includes(i) ? ' hint' : '') + (i === lastMove ? ' last' : '');
     if (board[i]) {
       const s = document.createElement('div');
-      s.className = 'stone ' + (board[i] === 1 ? 'black' : 'white');
+      s.className = 'stone ' + (board[i] === 1 ? 'black' : 'white') + (immuneSet.has(i) ? ' immune' : '');
       cell.appendChild(s);
     }
     cell.onclick = () => tryMove(x, y, true);
@@ -111,7 +256,14 @@ function render() {
   }
   const black = board.filter(v => v === 1).length;
   const white = board.filter(v => v === 2).length;
-  document.getElementById('score').textContent = `黒 ${black} - 白 ${white}`;
+  document.getElementById('score').textContent =
+    `黒 ${black} - 白 ${white}` + (ruleImmune ? `　黒の確定石 残り${immuneLeft}` : '');
+  const ib = document.getElementById('immuneBtn');
+  const canArm = ruleImmune && !gameOver && turn === 1 && immuneLeft > 0 &&
+    (myColor === 0 || myColor === 1) && cpuColor !== 1;
+  ib.style.display = canArm ? '' : 'none';
+  ib.className = immuneArmed ? 'armed' : 'sub';
+  ib.textContent = immuneArmed ? '確定石として置く（ON）' : `確定石として置く（残り${immuneLeft}）`;
 }
 
 function setStatus(t) { document.getElementById('status').textContent = t; }
@@ -121,14 +273,20 @@ function updateStatus() {
   const name = turn === 1 ? '黒' : '白';
   if (myColor === 0) setStatus(`${name}の番`);
   else if (myColor === turn) setStatus(`あなたの番（${name}）`);
+  else if (cpuColor) setStatus(`CPUの番（${name}）…`);
   else setStatus(`相手の番（${name}）…`);
 }
 
-function applyMove(x, y) {
+function applyMove(x, y, useImmune) {
   const flips = flipsFor(board, x, y, turn);
   if (!flips.length) return false;
   board[idx(x, y)] = turn;
   flips.forEach(i => board[i] = turn);
+  if (useImmune && ruleImmune && turn === 1 && immuneLeft > 0) {
+    immuneSet.add(idx(x, y));
+    immuneLeft--;
+  }
+  immuneArmed = false;
   lastMove = idx(x, y);
   turn = 3 - turn;
   if (legalMoves(board, turn).length === 0) {
@@ -138,7 +296,8 @@ function applyMove(x, y) {
       gameOver = true;
       const black = board.filter(v => v === 1).length;
       const white = board.filter(v => v === 2).length;
-      const result = black === white ? '引き分け' : (black > white ? '黒の勝ち' : '白の勝ち');
+      let result = black === white ? '引き分け' : (black > white ? '黒の勝ち' : '白の勝ち');
+      if (cpuColor && black !== white) result += ((black > white ? 1 : 2) === myColor ? '（あなたの勝ち）' : '（CPUの勝ち）');
       setStatus(`終了：${result}（黒${black} - 白${white}）`);
       document.getElementById('resetBtn').style.display = '';
     } else {
@@ -148,26 +307,35 @@ function applyMove(x, y) {
   }
   render();
   if (!gameOver) updateStatus();
+  maybeCpuMove();
   return true;
 }
 
 function tryMove(x, y, local) {
   if (gameOver) return;
   if (local && myColor !== 0 && myColor !== turn) return;
-  if (applyMove(x, y) && local && conn) conn.send({ type: 'move', x, y });
+  const useImmune = local && immuneArmed;
+  if (applyMove(x, y, useImmune) && local && conn) conn.send({ type: 'move', x, y, immune: !!useImmune });
 }
 
-function startGame() {
+function startGame(forcedRule) {
+  gameId++;
+  ruleImmune = forcedRule !== undefined ? forcedRule
+    : document.getElementById('ruleMode').value === 'immune';
+  immuneSet = new Set();
+  immuneLeft = ruleImmune ? 4 : 0;
+  immuneArmed = false;
   initBoard();
   document.getElementById('resetBtn').style.display = 'none';
   render(); updateStatus();
+  maybeCpuMove();
 }
 
 function setupConn(c) {
   conn = c;
   conn.on('data', data => {
-    if (data.type === 'move') tryMove(data.x, data.y, false);
-    if (data.type === 'reset') startGame();
+    if (data.type === 'move') applyMove(data.x, data.y, data.immune);
+    if (data.type === 'reset') startGame(data.ruleImmune);
   });
   conn.on('close', () => setStatus('相手との接続が切れました'));
 }
@@ -178,16 +346,19 @@ function randomId() {
 }
 
 document.getElementById('createBtn').onclick = () => {
+  cpuColor = 0;
   const roomId = randomId();
   myColor = 1;
   peer = new Peer('torus-othello-' + roomId);
   peer.on('open', () => setStatus(`ルームID: ${roomId}（相手に伝えてください。あなたは黒）`));
-  peer.on('connection', c => { setupConn(c); setStatus('相手が参加しました。あなたの番（黒）'); startGame(); });
+  peer.on('connection', c => { setupConn(c); setStatus('相手が参加しました。あなたの番（黒）');
+    startGame(); c.on('open', () => c.send({ type: 'reset', ruleImmune })); });
   peer.on('error', e => setStatus('エラー: ' + e.type));
   startGame();
 };
 
 document.getElementById('joinBtn').onclick = () => {
+  cpuColor = 0;
   const roomId = document.getElementById('roomInput').value.trim().toUpperCase();
   if (!roomId) { setStatus('ルームIDを入れてください'); return; }
   myColor = 2;
@@ -200,8 +371,16 @@ document.getElementById('joinBtn').onclick = () => {
   peer.on('error', e => setStatus('エラー: ' + e.type + '（ルームIDを確認してください）'));
 };
 
-document.getElementById('soloBtn').onclick = () => { myColor = 0; conn = null; startGame(); };
-document.getElementById('resetBtn').onclick = () => { startGame(); if (conn) conn.send({ type: 'reset' }); };
+document.getElementById('soloBtn').onclick = () => { cpuColor = 0; myColor = 0; conn = null; startGame(); };
+document.getElementById('cpuBtn').onclick = () => {
+  conn = null;
+  myColor = parseInt(document.getElementById('cpuSide').value, 10);
+  cpuColor = 3 - myColor;
+  cpuDepth = parseInt(document.getElementById('cpuLevel').value, 10);
+  startGame();
+};
+document.getElementById('resetBtn').onclick = () => { startGame(); if (conn) conn.send({ type: 'reset', ruleImmune }); };
+document.getElementById('immuneBtn').onclick = () => { immuneArmed = !immuneArmed; render(); };
 
 initBoard(); render();
 </script>
